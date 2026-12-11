@@ -61,32 +61,42 @@ def libro(dst):
   sucs = [i for i, s in enumerate(D['s']) if al.get('todas') or s[0] == al.get('unidad') or s[1] == al.get('zona')]
   names = {D['s'][i][2]: i for i in sucs}
   L = sorted([l for l in lotes if l['suc'] in names], key=lambda l: (D['s'][names[l['suc']]][0], D['s'][names[l['suc']]][1], corto(l['suc']), l['dias'], l['prod']))
+  nuevos = sum(1 for l in L if l['nuevo'])
+  L = [l for l in L if l['u'] > 0]   # Diego 11/12/2026: lo que llegó a 0 unidades (vendido o retirado) sale del reporte
+  # Sucursales sin ningún registro en el mes (ni lote ni marca sin vencimiento), para el correo
+  sin_rep = [corto(D['s'][i][2]) for i in sorted(sucs, key=lambda i: (D['s'][i][1], D['s'][i][2]))
+             if not (lambda a: a.get('n', 0) + a.get('e', 0) > 0 or a.get('act'))(datos['avance'].get(f"{mes}|{D['s'][i][2]}", {}))
+             and not any(f[0] == mes and f[3] == D['s'][i][2] for f in datos['filas'])]
+  sin_rep_zona = {}
+  for i in sorted(sucs, key=lambda i: (D['s'][i][1], D['s'][i][2])):
+    if corto(D['s'][i][2]) in sin_rep: sin_rep_zona.setdefault(corto(D['s'][i][1]), []).append(corto(D['s'][i][2]))
   wb = Workbook()
-  # ---------- Detalle
-  ws = wb.active; ws.title = 'Detalle'
-  ws['A1'] = f"Vencimientos en tienda · {dst['nombre']} · cierre al {cierre:%d/%m/%Y}"; ws['A1'].font = Font(name=FONT, bold=True, size=13)
-  ws['A2'] = f"Último conteo de cada producto por sucursal (últimos 2 meses), ajustado con el inventario en sistema. Los críticos (≤30 días) con conteo de hace más de 7 días se marcan para recontar. Días contados al {hoy:%d/%m/%Y}. Usa las flechas de los títulos para filtrar."
-  ws['A2'].font = Font(name=FONT, size=9, italic=True, color='5A4F50')
-  cols = ['Unidad', 'Zona', 'Sucursal', 'Marca', 'Código', 'Producto', 'Inv. al conteo (u)', 'Inv. sistema hoy (u)', 'Reportado (u)', 'Por vencer ajustado (u)', 'Vencimiento', 'Días para vencer', 'Estado', 'Acción', 'Colaborador', 'Fecha del conteo', 'Días desde el conteo', nuevo_txt]
-  ws.append([]); ws.append(cols)
-  for l in L:
-    s = D['s'][names[l['suc']]]
-    ws.append([s[0], corto(s[1]), corto(s[2]), l['marca'], l['cod'], l['prod'], l['inv'], l['inv_hoy'], l['rep'], l['u'], l['v'], l['dias'], estado(l['dias']), accion(l), l['col'], l['reg'], l['edad'], 'Sí' if l['nuevo'] else 'No'])
-  last = max(ws.max_row, 5)
-  if ws.max_row == 4: ws.append(['Sin lotes reportados'] + [''] * (len(cols) - 1)); last = 5
-  for r in ws.iter_rows(min_row=5, max_row=last):
-    for c in r: c.font = Font(name=FONT, size=10)
-    r[4].number_format = '@'; r[10].number_format = 'dd/mm/yyyy'; r[15].number_format = 'dd/mm/yyyy hh:mm'; r[9].font = Font(name=FONT, size=10, bold=True)
-  t = Table(displayName='Detalle', ref=f'A4:R{last}'); t.tableStyleInfo = TableStyleInfo(name='TableStyleMedium3', showRowStripes=True)
-  ws.add_table(t)
-  ws.conditional_formatting.add(f'M5:M{last}', FormulaRule(formula=['OR($M5="Vencido",$M5="Crítico ≤30")'], fill=PatternFill('solid', fgColor='F8E0E0'), font=Font(color='B42828', bold=True)))
-  ws.conditional_formatting.add(f'M5:M{last}', CellIsRule(operator='equal', formula=['"Alto 31–60"'], fill=PatternFill('solid', fgColor='FBE6DC'), font=Font(color='A3431C')))
-  ws.conditional_formatting.add(f'M5:M{last}', CellIsRule(operator='equal', formula=['"Medio 61+"'], fill=PatternFill('solid', fgColor='FDF1D4'), font=Font(color='8A5A00')))
-  for col, w in zip('ABCDEFGHIJKLMNOPQR', [17, 10, 24, 18, 14, 40, 10, 11, 10, 12, 12, 10, 13, 34, 18, 16, 10, 9]): ws.column_dimensions[col].width = w
-  ws.conditional_formatting.add(f'N5:N{last}', FormulaRule(formula=['LEFT($N5,7)="Retirar"'], font=Font(color='B42828', bold=True)))
-  ws.conditional_formatting.add(f'N5:N{last}', FormulaRule(formula=['LEFT($N5,8)="Recontar"'], font=Font(color='8A5A00', bold=True)))
-  ws.conditional_formatting.add(f'Q5:Q{last}', FormulaRule(formula=['AND($Q5>7,$L5<=30)'], fill=PatternFill('solid', fgColor='FDF1D4')))
-  ws.freeze_panes = 'D5'
+  # ---------- Vigentes (pestaña de inicio, acciones sobre producto vigente) y Vencidos (pestaña aparte) · Diego 11/12/2026
+  for hoja, LL in (('Vigentes', [l for l in L if l['dias'] >= 0]), ('Vencidos', [l for l in L if l['dias'] < 0])):
+   ws = wb.active if hoja == 'Vigentes' else wb.create_sheet(hoja); ws.title = hoja
+   ws['A1'] = f"Vencimientos en tienda · {dst['nombre']} · {'producto vencido' if hoja == 'Vencidos' else 'producto vigente y acciones'} · cierre al {cierre:%d/%m/%Y}"; ws['A1'].font = Font(name=FONT, bold=True, size=13)
+   ws['A2'] = (f"Producto ya vencido que sigue en inventario: retirar del anaquel y registrar merma (casas extranjeras) o gestionar devolución (proveedores locales). Días contados al {hoy:%d/%m/%Y}." if hoja == 'Vencidos' else f"Último conteo de cada producto por sucursal (últimos 2 meses) que aún tiene unidades, ajustado con el inventario en sistema. Los críticos (≤30 días) con conteo de hace más de 7 días se marcan para recontar. Lo vencido está en la pestaña 'Vencidos'; lo que ya se vendió o retiró (0 unidades) no aparece. Días contados al {hoy:%d/%m/%Y}. Usa las flechas de los títulos para filtrar.")
+   ws['A2'].font = Font(name=FONT, size=9, italic=True, color='5A4F50')
+   cols = ['Unidad', 'Zona', 'Sucursal', 'Marca', 'Código', 'Producto', 'Inv. al conteo (u)', 'Inv. sistema hoy (u)', 'Reportado (u)', 'Por vencer ajustado (u)', 'Vencimiento', 'Días para vencer', 'Estado', 'Acción', 'Colaborador', 'Fecha del conteo', 'Días desde el conteo', nuevo_txt]
+   ws.append([]); ws.append(cols)
+   for l in LL:
+     s = D['s'][names[l['suc']]]
+     ws.append([s[0], corto(s[1]), corto(s[2]), l['marca'], l['cod'], l['prod'], l['inv'], l['inv_hoy'], l['rep'], l['u'], l['v'], l['dias'], estado(l['dias']), accion(l), l['col'], l['reg'], l['edad'], 'Sí' if l['nuevo'] else 'No'])
+   last = max(ws.max_row, 5)
+   if ws.max_row == 4: ws.append(['Sin productos vencidos' if hoja == 'Vencidos' else 'Sin lotes vigentes reportados'] + [''] * (len(cols) - 1)); last = 5
+   for r in ws.iter_rows(min_row=5, max_row=last):
+     for c in r: c.font = Font(name=FONT, size=10)
+     r[4].number_format = '@'; r[10].number_format = 'dd/mm/yyyy'; r[15].number_format = 'dd/mm/yyyy hh:mm'; r[9].font = Font(name=FONT, size=10, bold=True)
+   t = Table(displayName=hoja, ref=f'A4:R{last}'); t.tableStyleInfo = TableStyleInfo(name='TableStyleMedium3', showRowStripes=True)
+   ws.add_table(t)
+   ws.conditional_formatting.add(f'M5:M{last}', FormulaRule(formula=['OR($M5="Vencido",$M5="Crítico ≤30")'], fill=PatternFill('solid', fgColor='F8E0E0'), font=Font(color='B42828', bold=True)))
+   ws.conditional_formatting.add(f'M5:M{last}', CellIsRule(operator='equal', formula=['"Alto 31–60"'], fill=PatternFill('solid', fgColor='FBE6DC'), font=Font(color='A3431C')))
+   ws.conditional_formatting.add(f'M5:M{last}', CellIsRule(operator='equal', formula=['"Medio 61+"'], fill=PatternFill('solid', fgColor='FDF1D4'), font=Font(color='8A5A00')))
+   for col, w in zip('ABCDEFGHIJKLMNOPQR', [17, 10, 24, 18, 14, 40, 10, 11, 10, 12, 12, 10, 13, 34, 18, 16, 10, 9]): ws.column_dimensions[col].width = w
+   ws.conditional_formatting.add(f'N5:N{last}', FormulaRule(formula=['LEFT($N5,7)="Retirar"'], font=Font(color='B42828', bold=True)))
+   ws.conditional_formatting.add(f'N5:N{last}', FormulaRule(formula=['LEFT($N5,8)="Recontar"'], font=Font(color='8A5A00', bold=True)))
+   ws.conditional_formatting.add(f'Q5:Q{last}', FormulaRule(formula=['AND($Q5>7,$L5<=30)'], fill=PatternFill('solid', fgColor='FDF1D4')))
+   ws.freeze_panes = 'D5'
   # ---------- Resumen por sucursal
   rs = wb.create_sheet('Resumen por sucursal')
   rs['A1'] = f"Avance del mes de {mes_txt} y unidades por vencer · cierre al {cierre:%d/%m/%Y}"; rs['A1'].font = Font(name=FONT, bold=True, size=13)
@@ -113,7 +123,7 @@ def libro(dst):
   rs.freeze_panes = 'D4'
   wb.save(os.path.join(out, dst['archivo']))
   return {'correo': dst['correo'], 'archivo': dst['archivo'], 'sucursales': len(sucs), 'lotes': tot['lotes'], 'u_criticas': tot['crit'],
-          'nuevos_ayer': sum(1 for l in L if l['nuevo'])}
+          'nuevos_ayer': nuevos, 'sin_reporte': sin_rep, 'sin_reporte_zona': sin_rep_zona}
 
 res = [libro(d) for d in json.load(open(dest, encoding='utf-8'))]
 print(json.dumps({'cierre': cierre.isoformat(), 'mes': mes, 'destinatarios': res}, ensure_ascii=False))
