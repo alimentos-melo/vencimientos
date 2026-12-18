@@ -65,7 +65,8 @@ def libro(dst):
   L = [l for l in L if l['u'] > 0]   # Diego 11/12/2026: lo que llegó a 0 unidades (vendido o retirado) sale del reporte
   # Sucursales sin ningún registro en el mes (ni lote ni marca sin vencimiento), para el correo
   sin_rep = [corto(D['s'][i][2]) for i in sorted(sucs, key=lambda i: (D['s'][i][1], D['s'][i][2]))
-             if not (lambda a: a.get('n', 0) + a.get('e', 0) > 0 or a.get('act'))(datos['avance'].get(f"{mes}|{D['s'][i][2]}", {}))
+             if 'VENTAS POR MAYOR' not in D['s'][i][2]   # no es tienda: no reporta vencimientos
+             and not (lambda a: a.get('n', 0) + a.get('e', 0) > 0 or a.get('act'))(datos['avance'].get(f"{mes}|{D['s'][i][2]}", {}))
              and not any(f[0] == mes and f[3] == D['s'][i][2] for f in datos['filas'])]
   sin_rep_zona = {}
   for i in sorted(sucs, key=lambda i: (D['s'][i][1], D['s'][i][2])):
